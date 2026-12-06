@@ -185,6 +185,7 @@ jobs:
 
       - name: Upload to Zenodo
         if: ${{ github.event_name == 'schedule' || inputs.upload }}
+        timeout-minutes: 320  # below the 360-minute job limit, so the discard step below still runs
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
           ZENODO_CONCEPT_ID_PROCESSED: ${{ vars.ZENODO_CONCEPT_ID_PROCESSED }}
