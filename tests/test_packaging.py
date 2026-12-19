@@ -890,6 +890,7 @@ def test_coverage_counter_stops_at_the_wait_limit(tmp_path):
     values, summary = counter.collect(verbose=False)
     assert values == {"gb_cut.gtfs.zip": None}
     assert summary["not_counted"] == 1
+    assert summary["not_counted_feeds"] == ["gb_cut.gtfs.zip"]   # named in datapackage.json
 
 
 def test_coverage_counter_disabled(tmp_path):

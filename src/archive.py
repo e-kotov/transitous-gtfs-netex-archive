@@ -824,12 +824,16 @@ class CoverageCounter:
                 value = None
             values[member] = value
             summary["counted" if value is not None else "not_counted"] += 1
+            if value is None:
+                summary.setdefault("not_counted_feeds", []).append(member)
         summary["wait_seconds"] = round(time.monotonic() - start, 1)
         self.pool.terminate()
         self.pool.join()
         if verbose:
             print(f"Trips without stop times: {summary['counted']} of {summary['feeds']} feeds counted, "
                   f"waited {summary['wait_seconds']} s after the last shard (limit {self.wait_minutes} min)")
+            if summary.get("not_counted_feeds"):
+                print("  ⚠ not counted (empty in catalog.csv): " + ", ".join(summary["not_counted_feeds"]))
             for seconds, member in sorted(slowest, reverse=True)[:5]:
                 print(f"  slowest count: {member} {seconds} s")
             flagged = sorted(((v, m) for m, v in values.items() if v), reverse=True)[:10]
