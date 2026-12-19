@@ -19,7 +19,8 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 from . import HTTP_HEADERS
 from . import metadata
-from .feedstats import gtfs_stats
+import multiprocessing
+from .feedstats import gtfs_stats, shard_coverage
 import zipfile
 import zlib
 import urllib.parse
@@ -783,11 +784,66 @@ def locate_members(shard_path: Path, metas: Dict[str, Dict]) -> None:
             meta['offset'], meta['length'] = offset, info.file_size
 
 
+
+class CoverageCounter:
+    """Counts trips without stop times in worker processes while the build goes on.
+
+    Each finished shard's GTFS feeds are queued as soon as the shard is written,
+    so the counting overlaps the download of the remaining shards. collect()
+    waits at most `wait_minutes` after the last shard, then stops the workers:
+    a feed whose count is unfinished keeps an empty value, so the counting can
+    add at most that long to the build. workers=0 disables the count.
+    """
+
+    def __init__(self, workers: int = 2, wait_minutes: float = 10.0):
+        self.workers, self.wait_minutes = workers, wait_minutes
+        self.pool = multiprocessing.get_context("spawn").Pool(workers) if workers > 0 else None
+        self.pending = []
+
+    def submit(self, shard_path: Path, member: str) -> None:
+        if self.pool is not None:
+            self.pending.append((member, self.pool.apply_async(shard_coverage, (str(shard_path), member))))
+
+    def collect(self, verbose: bool = True) -> tuple[Dict[str, Optional[int]], Dict]:
+        """Results by archive_filename, and a summary for the provenance record."""
+        summary = {"workers": self.workers, "wait_limit_minutes": self.wait_minutes,
+                   "feeds": len(self.pending), "counted": 0, "not_counted": 0, "wait_seconds": 0.0}
+        values: Dict[str, Optional[int]] = {}
+        if self.pool is None:
+            summary["not_counted"] = len(self.pending)
+            return values, summary
+        self.pool.close()
+        start = time.monotonic()
+        deadline = start + self.wait_minutes * 60
+        slowest = []
+        for member, result in self.pending:
+            try:
+                _, value, seconds = result.get(timeout=max(0.0, deadline - time.monotonic()))
+                slowest.append((seconds, member))
+            except multiprocessing.TimeoutError:
+                value = None
+            values[member] = value
+            summary["counted" if value is not None else "not_counted"] += 1
+        summary["wait_seconds"] = round(time.monotonic() - start, 1)
+        self.pool.terminate()
+        self.pool.join()
+        if verbose:
+            print(f"Trips without stop times: {summary['counted']} of {summary['feeds']} feeds counted, "
+                  f"waited {summary['wait_seconds']} s after the last shard (limit {self.wait_minutes} min)")
+            for seconds, member in sorted(slowest, reverse=True)[:5]:
+                print(f"  slowest count: {member} {seconds} s")
+            flagged = sorted(((v, m) for m, v in values.items() if v), reverse=True)[:10]
+            for v, m in flagged:
+                print(f"  ⚠ {m}: {v} trips without stop times")
+        return values, summary
+
+
 def process_shard(
     shard_filename: str, 
     shard_feeds: List[Dict], 
     output_dir: Path, 
-    verbose: bool = True
+    verbose: bool = True,
+    counter: Optional[CoverageCounter] = None,
 ) -> List[Dict]:
     """
     Process a single shard: download feeds, bundle into zip, and cleanup.
@@ -841,7 +897,7 @@ def process_shard(
             meta['checksum'] = checksum
             meta['shard_file'] = shard_filename
             meta['archive_filename'] = url_filename
-            meta.update(gtfs_stats(dest_path))
+            meta.update(gtfs_stats(dest_path, coverage=counter is None))
             downloaded_metadata.append(meta)
             current_shard_files.append((dest_path, url_filename, meta))
         elif verbose:
@@ -863,6 +919,10 @@ def process_shard(
                 with open(file_path, 'rb') as src, zf.open(zip_info, 'w', force_zip64=size >= (1 << 31)) as dst:
                     shutil.copyfileobj(src, dst, 1 << 20)
         locate_members(shard_path, {m['archive_filename']: m for _, _, m in current_shard_files})
+        if counter is not None:
+            for _, arcname, meta in current_shard_files:
+                if meta.get('feed_format') == 'gtfs' and meta.get('parse_status') == 'ok':
+                    counter.submit(shard_path, arcname)
 
     shutil.rmtree(temp_dir)
     return downloaded_metadata
@@ -883,6 +943,8 @@ def download_all_feeds(
     license_origin: Optional[str] = None,
     config_base_url: Optional[str] = None,
     allow_missing_feed_status: bool = False,
+    coverage_workers: int = 2,
+    coverage_wait_minutes: float = 10.0,
 ) -> tuple[int, int]:
     """
     Download all allowed GTFS feeds to a local directory.
@@ -905,6 +967,10 @@ def download_all_feeds(
             date); recorded instead of the local path
         config_base_url: Where to take config.yml and scripts/ from
             (default: base_url)
+        coverage_workers: Worker processes that count trips without stop
+            times (0: leave the column empty)
+        coverage_wait_minutes: Longest wait for those counts after the last
+            shard; unfinished counts stay empty
 
     Returns:
         Tuple of (count_success, count_failed)
@@ -1147,19 +1213,28 @@ def download_all_feeds(
 
     # Using ThreadPoolExecutor for shard-level parallelism
     # Max workers set to 4 to avoid overwhelming the server/disk
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-            executor.submit(process_shard, shard, feeds, output_dir, verbose): shard
-            for shard, feeds in shards.items()
-        }
-        
-        for future in futures:
-            try:
-                shard_metadata = future.result()
-                downloaded_feeds_metadata.extend(shard_metadata)
-            except Exception as e:
-                shard_name = futures[future]
-                print(f"❌ Error processing shard {shard_name}: {e}")
+    counter = CoverageCounter(coverage_workers, coverage_wait_minutes)
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                executor.submit(process_shard, shard, feeds, output_dir, verbose, counter): shard
+                for shard, feeds in shards.items()
+            }
+
+            for future in futures:
+                try:
+                    shard_metadata = future.result()
+                    downloaded_feeds_metadata.extend(shard_metadata)
+                except Exception as e:
+                    shard_name = futures[future]
+                    print(f"❌ Error processing shard {shard_name}: {e}")
+        coverage, provenance["trips_without_stop_times"] = counter.collect(verbose)
+    finally:
+        if counter.pool is not None:
+            counter.pool.terminate()
+    for meta in downloaded_feeds_metadata:
+        if meta.get('archive_filename') in coverage:
+            meta['trips_without_stop_times'] = coverage[meta['archive_filename']]
 
     success_count = len(downloaded_feeds_metadata)
     fail_count = sum(len(feeds) for feeds in shards.values()) - success_count
@@ -1278,6 +1353,20 @@ def main():
         default=None,
         help="Number of shards to download in parallel (default: 4 for the live server, 1 for the mirror)."
     )
+    parser.add_argument(
+        "--coverage-workers",
+        type=int,
+        default=2,
+        help="Worker processes that count trips without stop times while the build runs (0: leave "
+             "trips_without_stop_times empty)."
+    )
+    parser.add_argument(
+        "--coverage-wait-minutes",
+        type=float,
+        default=10.0,
+        help="Longest wait for those counts after the last shard is written; feeds still uncounted keep "
+             "an empty value, so the count adds at most this long to the build."
+    )
 
     args = parser.parse_args()
 
@@ -1318,6 +1407,8 @@ def main():
         license_origin=args.license_origin,
         config_base_url=config_base_url,
         allow_missing_feed_status=args.allow_missing_feed_status,
+        coverage_workers=args.coverage_workers,
+        coverage_wait_minutes=args.coverage_wait_minutes,
     )
     if failed:
         print(f"❌ {failed} feeds failed to download; the package is incomplete.")

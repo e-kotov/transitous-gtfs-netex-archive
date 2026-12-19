@@ -109,7 +109,9 @@ CATALOG_FIELDS = [
      "Number of distinct trip IDs in trips.txt that have no row in stop_times.txt. Such trips cannot be "
      "routed. A large value, especially when the missing trips are the last trip IDs of a stop_times.txt "
      "sorted by trip_id, can mean that the publisher's stop_times.txt was cut short. Empty when trips.txt "
-     "or stop_times.txt or their trip_id column is missing.", {"minimum": 0}),
+     "or stop_times.txt or their trip_id column is missing, or when the count did not finish within the "
+     "build's time limit (transitous_snapshot.trips_without_stop_times in datapackage.json gives how many "
+     "feeds were counted).", {"minimum": 0}),
     ("stop_count", "integer", "sc:Integer", "Number of data rows in stops.txt across all location types.", {"minimum": 0}),
     ("min_lon", "number", "sc:Float",
      "Western bound of stop coordinates in WGS 84 degrees. For feeds with at least 1,000 located stops, "

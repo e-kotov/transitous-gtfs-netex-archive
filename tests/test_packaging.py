@@ -856,3 +856,45 @@ def test_zenodo_description_names_companion_doi():
         desc = z.build_metadata(prov, summ)["description"]
         assert f'<b>{other}</b> (a separate Zenodo record; search Zenodo for' in desc
         assert "{companion_record}" not in desc and "Related works" not in desc
+
+
+def _shard_with_feeds(tmp_path):
+    """A stored shard holding one complete feed and one with a row-aligned cut."""
+    good, cut = tmp_path / "md_good.gtfs.zip", tmp_path / "gb_cut.gtfs.zip"
+    _gtfs(good, [(47.0, 28.8)])
+    _gtfs(cut, [(52.0, -1.0)], stop_times=STOP_TIMES[:STOP_TIMES.index("t2,08:01")])
+    shard = tmp_path / "feeds_gm.zip"
+    with zipfile.ZipFile(shard, "w", zipfile.ZIP_STORED) as zf:
+        for p in (good, cut):
+            zf.write(p, p.name)
+    return shard
+
+
+def test_coverage_counter_reads_feeds_inside_the_shard(tmp_path):
+    from src.archive import CoverageCounter
+    shard = _shard_with_feeds(tmp_path)
+    counter = CoverageCounter(workers=1, wait_minutes=2)
+    counter.submit(shard, "md_good.gtfs.zip")
+    counter.submit(shard, "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {"md_good.gtfs.zip": 0, "gb_cut.gtfs.zip": 1}
+    assert (summary["counted"], summary["not_counted"]) == (2, 0)
+
+
+def test_coverage_counter_stops_at_the_wait_limit(tmp_path):
+    # With no time to wait, an unfinished count stays empty instead of delaying the build
+    from src.archive import CoverageCounter
+    shard = _shard_with_feeds(tmp_path)
+    counter = CoverageCounter(workers=1, wait_minutes=0)
+    counter.submit(shard, "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {"gb_cut.gtfs.zip": None}
+    assert summary["not_counted"] == 1
+
+
+def test_coverage_counter_disabled(tmp_path):
+    from src.archive import CoverageCounter
+    counter = CoverageCounter(workers=0)
+    counter.submit(_shard_with_feeds(tmp_path), "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {} and summary["counted"] == 0

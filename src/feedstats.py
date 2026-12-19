@@ -15,10 +15,11 @@ the trips that lost all their stop times do.
 
 import csv
 import io
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Set
+from typing import Dict, Iterator, Optional, Set, Tuple
 
 STAT_FIELDS = [
     "feed_format",
@@ -91,6 +92,30 @@ def trips_without_stop_times(zf: zipfile.ZipFile) -> Optional[int]:
     return len(trips - timed)
 
 
+def _safe_coverage(zf: zipfile.ZipFile) -> Optional[int]:
+    """trips_without_stop_times(), or None if the feed cannot be read for it."""
+    try:    # a problem in stop_times.txt must not empty the other statistics
+        return trips_without_stop_times(zf)
+    except Exception:
+        return None
+
+
+def shard_coverage(shard_path: str, member: str) -> Tuple[str, Optional[int], float]:
+    """Count trips without stop times of one feed stored in a shard.
+
+    Reads the feed in place: shard members are stored uncompressed, so the
+    member is a seekable ZIP. Returns (member, count or None, seconds);
+    a top-level function so that a worker process can run it.
+    """
+    start = time.monotonic()
+    try:
+        with zipfile.ZipFile(shard_path) as shard, shard.open(member) as raw, zipfile.ZipFile(raw) as zf:
+            value = _safe_coverage(zf)
+    except Exception:
+        value = None
+    return member, value, round(time.monotonic() - start, 1)
+
+
 def _date(value: Optional[str]) -> Optional[str]:
     """GTFS YYYYMMDD -> ISO YYYY-MM-DD; None for anything else."""
     value = (value or "").strip()
@@ -122,8 +147,12 @@ def bbox(lons, lats):
     return tuple(round(v, 6) for v in (lons[k], lats[k], lons[n - 1 - k], lats[n - 1 - k]))
 
 
-def gtfs_stats(path: Path) -> Dict[str, object]:
-    """Summarise one feed file. Never raises for bad feed content."""
+def gtfs_stats(path: Path, coverage: bool = True) -> Dict[str, object]:
+    """Summarise one feed file. Never raises for bad feed content.
+
+    With coverage=False, trips_without_stop_times is left None; the archive
+    build counts it separately in worker processes (shard_coverage).
+    """
     name = path.name
     stats: Dict[str, object] = {f: None for f in STAT_FIELDS}
     if name.endswith(".netex.zip"):
@@ -158,10 +187,8 @@ def gtfs_stats(path: Path) -> Dict[str, object]:
             stats["agency_count"] = _count(zf, "agency.txt")
             stats["route_count"] = _count(zf, "routes.txt")
             stats["trip_count"] = _count(zf, "trips.txt")
-            try:    # a problem in stop_times.txt must not empty the other statistics
-                stats["trips_without_stop_times"] = trips_without_stop_times(zf)
-            except Exception:
-                stats["trips_without_stop_times"] = None
+            if coverage:
+                stats["trips_without_stop_times"] = _safe_coverage(zf)
 
             n = 0
             lons, lats = [], []
