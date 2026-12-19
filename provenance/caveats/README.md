@@ -2,18 +2,44 @@
 
 Notes added to the Zenodo description of a published version after publication, when a problem
 in the archived data becomes known. The files of a published version are not changed. Each note
-is applied with
-
-    uv run python -m src.zenodo_upload --add-description-note RECORD_ID provenance/caveats/FILE.html --dry-run
-
-(prints the description before and after, and changes nothing), and then without `--dry-run`, or
-through the manually started workflow `.github/workflows/zenodo-caveat.yml` (dry run by default).
-Start one run at a time and wait for it to finish: the workflow shares the archive's concurrency group, which
-keeps only one waiting run, so a second dispatch would replace the waiting one (and could displace a
-scheduled archive run). After applying a note, run the dry run again: it should report that the note is
-already there. If it does not, Zenodo changed the HTML when it stored it; do not apply it a second time.
+file is named after its record (`RECORD_ID-topic.html`); the command and the workflow refuse a note
+whose name does not start with the record ID given.
 
 | File | Record | Problem |
 |---|---|---|
-| `2026-12-05-raw-gb-bods.html` | 24860758 (unprocessed, 2026-12-05) | Great Britain BODS feed: `stop_times.txt` and `shapes.txt` cut at about 6 GB by the publisher |
-| `2026-12-05-processed-gb-bods.html` | 24858425 (processed, 2026-12-05) | the same feed after Transitous processing |
+| `24860758-gb-bods.html` | 24860758 (unprocessed, 2026-12-05) | Great Britain BODS feed: `stop_times.txt` and `shapes.txt` cut at about 6 GB by the publisher |
+| `24858425-gb-bods.html` | 24858425 (processed, 2026-12-05) | the same feed after Transitous processing |
+
+## Dry run (safe at any time)
+
+    uv run python -m src.zenodo_upload --add-description-note RECORD_ID provenance/caveats/RECORD_ID-topic.html --dry-run
+
+reads the public record with one GET request, sends no token, prints the description before and
+after, and changes nothing. The workflow `.github/workflows/zenodo-caveat.yml` does the same by default.
+
+## Before the first production use: rehearse on the Zenodo sandbox
+
+The apply path (edit draft, update, publish) has not yet run against a real Zenodo. Rehearse it once:
+
+1. **What is needed:**
+   - a personal access token of a **sandbox.zenodo.org** account (not the production token), with the
+     scopes `deposit:write` and `deposit:actions`;
+   - a **published** sandbox record owned by that account, for example the CI test record;
+   - a note file named after that record, kept outside the repository, e.g. `/tmp/SANDBOX_ID-rehearsal.html`.
+   Run locally with the token only in the environment. Do not set the repository variable `ZENODO_SANDBOX`:
+   the archive workflow reads it too.
+2. Save the record before: `curl -s -H 'Accept: application/vnd.inveniordm.v1+json' https://sandbox.zenodo.org/api/records/SANDBOX_ID > before.json`.
+3. `ZENODO_TOKEN=… uv run python -m src.zenodo_upload --sandbox --add-description-note SANDBOX_ID /tmp/SANDBOX_ID-rehearsal.html --dry-run`,
+   then the same command without `--dry-run`.
+4. Save the record after (as in step 2, `after.json`) and compare: only `metadata.description`, `updated`
+   and `revision_id` may differ; files, DOI, access and every other metadata field must be unchanged.
+5. Run the dry run again: it must report that the note is already there (Zenodo stored the HTML unchanged).
+6. Also try it once with an edit draft left open in the web form: the command must refuse and change nothing.
+
+## Applying to a production record (after the rehearsal)
+
+Start one workflow run at a time and wait for it to finish: the workflow shares the archive's concurrency
+group, which keeps only one waiting run, so a second dispatch replaces the waiting one and could displace
+a scheduled archive run (the 2nd of each month, 03:00 UTC). Run the dry run, then apply with dry run
+unticked, then run the dry run again: it must report that the note is already there; if it does not, do
+not apply it a second time. The same edit can be made by hand on zenodo.org (Edit, Description, Publish).

@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       note_file:
-        description: 'Note in provenance/caveats/ (e.g. provenance/caveats/2026-12-05-raw-gb-bods.html)'
+        description: 'Note in provenance/caveats/, named after the record (e.g. provenance/caveats/24860758-gb-bods.html)'
         required: true
         type: string
       dry_run:
@@ -47,6 +47,7 @@ jobs:
           case "$RECORD_ID" in ''|*[!0-9]*) echo "record_id must be a number"; exit 1 ;; esac
           case "$NOTE_FILE" in provenance/caveats/*.html) ;; *) echo "note_file must be provenance/caveats/*.html"; exit 1 ;; esac
           case "$NOTE_FILE" in *..*) echo "note_file must not contain .."; exit 1 ;; esac
+          case "$NOTE_FILE" in "provenance/caveats/$RECORD_ID-"*) ;; *) echo "note_file must be provenance/caveats/$RECORD_ID-*.html for this record"; exit 1 ;; esac
           test -f "$NOTE_FILE"
       - name: Dry run
         if: ${{ inputs.dry_run }}
