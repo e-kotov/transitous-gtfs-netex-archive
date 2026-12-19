@@ -105,13 +105,6 @@ CATALOG_FIELDS = [
     ("agency_count", "integer", "sc:Integer", "Number of data rows in agency.txt.", {"minimum": 0}),
     ("route_count", "integer", "sc:Integer", "Number of data rows in routes.txt.", {"minimum": 0}),
     ("trip_count", "integer", "sc:Integer", "Number of data rows in trips.txt.", {"minimum": 0}),
-    ("trips_without_stop_times", "integer", "sc:Integer",
-     "Number of distinct trip IDs in trips.txt that have no row in stop_times.txt. Such trips cannot be "
-     "routed. A large value, especially when the missing trips are the last trip IDs of a stop_times.txt "
-     "sorted by trip_id, can mean that the publisher's stop_times.txt was cut short. Empty when trips.txt "
-     "or stop_times.txt or their trip_id column is missing, or when the count did not finish within the "
-     "build's time limit (transitous_snapshot.trips_without_stop_times in datapackage.json gives how many "
-     "feeds were counted and names those that were not).", {"minimum": 0}),
     ("stop_count", "integer", "sc:Integer", "Number of data rows in stops.txt across all location types.", {"minimum": 0}),
     ("min_lon", "number", "sc:Float",
      "Western bound of stop coordinates in WGS 84 degrees. For feeds with at least 1,000 located stops, "
@@ -120,6 +113,14 @@ CATALOG_FIELDS = [
     ("min_lat", "number", "sc:Float", "Southern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
     ("max_lon", "number", "sc:Float", "Eastern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -180, "maximum": 180}),
     ("max_lat", "number", "sc:Float", "Northern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
+    ("trips_without_stop_times", "integer", "sc:Integer",
+     "Number of distinct trip IDs in trips.txt that have no row in stop_times.txt. Such trips cannot be "
+     "routed. A large value, especially when the missing trips are the last trip IDs of a stop_times.txt "
+     "sorted by trip_id, can mean that the publisher's stop_times.txt was cut short. Empty when trips.txt "
+     "or stop_times.txt or their trip_id column is missing or unreadable (not_countable in "
+     "transitous_snapshot.trips_without_stop_times of datapackage.json), or when the count did not finish "
+     "within the build's time limit (not_counted_feeds there). Last column of catalog.csv, added in December "
+     "2026, so that readers by position are not shifted.", {"minimum": 0}),
 ]
 CATALOG_COLUMNS = [f[0] for f in CATALOG_FIELDS]
 

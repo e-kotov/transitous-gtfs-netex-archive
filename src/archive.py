@@ -20,6 +20,7 @@ import requests
 from . import HTTP_HEADERS
 from . import metadata
 import multiprocessing
+import threading
 from .feedstats import gtfs_stats, shard_coverage
 import zipfile
 import zlib
@@ -809,14 +810,41 @@ class CoverageCounter:
                      if workers > 0 else None)
         self.pending = []
 
+    def stop(self, grace_seconds: float = 5.0) -> None:
+        """Stop the workers without ever blocking the build.
+
+        Pool.terminate() can block forever: a worker killed while it waits for
+        work (for example by the kernel's out-of-memory killer) dies holding the
+        task-queue lock that terminate() then waits for. So terminate() runs in a
+        daemon thread; if it has not returned after `grace_seconds`, the worker
+        processes are killed and the build goes on. Safe to call more than once.
+        """
+        pool, self.pool = self.pool, None
+        if pool is None:
+            return
+        workers = list(getattr(pool, "_pool", []))   # the worker processes, before terminate() clears them
+        stopper = threading.Thread(target=pool.terminate, daemon=True)
+        stopper.start()
+        stopper.join(grace_seconds)
+        if stopper.is_alive():
+            for proc in workers:
+                if proc.exitcode is None:
+                    proc.kill()
+            print(f"⚠ coverage workers did not stop within {grace_seconds} s; killed them", flush=True)
+            return
+        pool.join()
+
     def submit(self, shard_path: Path, member: str) -> None:
         if self.pool is not None:
             self.pending.append((member, self.pool.apply_async(shard_coverage, (str(shard_path), member))))
 
     def collect(self, verbose: bool = True) -> tuple[Dict[str, Optional[int]], Dict]:
         """Results by archive_filename, and a summary for the provenance record."""
+        # counted: a number; not_countable: the count finished but the feed has no readable trips.txt and
+        # stop_times.txt with a trip_id column; not_counted: the count did not finish within the wait limit
         summary = {"workers": self.workers, "wait_limit_minutes": self.wait_minutes,
-                   "feeds": len(self.pending), "counted": 0, "not_counted": 0, "wait_seconds": 0.0}
+                   "feeds": len(self.pending), "counted": 0, "not_countable": 0, "not_counted": 0,
+                   "wait_seconds": 0.0}
         values: Dict[str, Optional[int]] = {}
         if self.pool is None:
             summary["not_counted"] = len(self.pending)
@@ -829,20 +857,24 @@ class CoverageCounter:
             try:
                 _, value, seconds = result.get(timeout=max(0.0, deadline - time.monotonic()))
                 slowest.append((seconds, member))
+                outcome = "counted" if value is not None else "not_countable"
             except multiprocessing.TimeoutError:
-                value = None
+                value, outcome = None, "not_counted"
             values[member] = value
-            summary["counted" if value is not None else "not_counted"] += 1
-            if value is None:
-                summary.setdefault("not_counted_feeds", []).append(member)
+            summary[outcome] += 1
+            if outcome != "counted":
+                summary.setdefault(f"{outcome}_feeds", []).append(member)
         summary["wait_seconds"] = round(time.monotonic() - start, 1)
-        self.pool.terminate()
-        self.pool.join()
+        self.stop()
         if verbose:
             print(f"Trips without stop times: {summary['counted']} of {summary['feeds']} feeds counted, "
                   f"waited {summary['wait_seconds']} s after the last shard (limit {self.wait_minutes} min)")
             if summary.get("not_counted_feeds"):
-                print("  ⚠ not counted (empty in catalog.csv): " + ", ".join(summary["not_counted_feeds"]))
+                print("  ⚠ not counted within the limit (empty in catalog.csv): "
+                      + ", ".join(summary["not_counted_feeds"]))
+            if summary.get("not_countable_feeds"):
+                print(f"  not countable (no readable trips.txt/stop_times.txt with trip_id): "
+                      f"{summary['not_countable']} feeds")
             for seconds, member in sorted(slowest, reverse=True)[:5]:
                 print(f"  slowest count: {member} {seconds} s")
             flagged = sorted(((v, m) for m, v in values.items() if v), reverse=True)[:10]
@@ -1243,8 +1275,7 @@ def download_all_feeds(
                     print(f"❌ Error processing shard {shard_name}: {e}")
         coverage, provenance["trips_without_stop_times"] = counter.collect(verbose)
     finally:
-        if counter.pool is not None:
-            counter.pool.terminate()
+        counter.stop()
     for meta in downloaded_feeds_metadata:
         if meta.get('archive_filename') in coverage:
             meta['trips_without_stop_times'] = coverage[meta['archive_filename']]
