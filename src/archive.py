@@ -795,7 +795,7 @@ class CoverageCounter:
     add at most that long to the build. workers=0 disables the count.
     """
 
-    def __init__(self, workers: int = 2, wait_minutes: float = 10.0):
+    def __init__(self, workers: int = 2, wait_minutes: float = 5.0):
         self.workers, self.wait_minutes = workers, wait_minutes
         self.pool = multiprocessing.get_context("spawn").Pool(workers) if workers > 0 else None
         self.pending = []
@@ -944,7 +944,7 @@ def download_all_feeds(
     config_base_url: Optional[str] = None,
     allow_missing_feed_status: bool = False,
     coverage_workers: int = 2,
-    coverage_wait_minutes: float = 10.0,
+    coverage_wait_minutes: float = 5.0,
 ) -> tuple[int, int]:
     """
     Download all allowed GTFS feeds to a local directory.
@@ -1363,7 +1363,7 @@ def main():
     parser.add_argument(
         "--coverage-wait-minutes",
         type=float,
-        default=10.0,
+        default=5.0,
         help="Longest wait for those counts after the last shard is written; feeds still uncounted keep "
              "an empty value, so the count adds at most this long to the build."
     )
