@@ -476,6 +476,8 @@ def main():
     ap.add_argument("--draft-file", type=Path,
                     help="Write the open draft ID to this file until the upload ends (for cleanup after cancellation).")
     args = ap.parse_args()
+    if args.dry_run and not args.add_description_note:
+        ap.error("--dry-run works only with --add-description-note; an upload has no dry run")
 
     token = os.environ.get("ZENODO_TOKEN")
     if not token and not (args.add_description_note and args.dry_run):   # a dry run reads only the public record

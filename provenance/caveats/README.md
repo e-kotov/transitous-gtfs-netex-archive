@@ -8,6 +8,10 @@ is applied with
 
 (prints the description before and after, and changes nothing), and then without `--dry-run`, or
 through the manually started workflow `.github/workflows/zenodo-caveat.yml` (dry run by default).
+Start one run at a time and wait for it to finish: the workflow shares the archive's concurrency group, which
+keeps only one waiting run, so a second dispatch would replace the waiting one (and could displace a
+scheduled archive run). After applying a note, run the dry run again: it should report that the note is
+already there. If it does not, Zenodo changed the HTML when it stored it; do not apply it a second time.
 
 | File | Record | Problem |
 |---|---|---|

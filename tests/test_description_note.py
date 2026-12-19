@@ -53,3 +53,13 @@ def test_failed_edit_discards_the_draft():
     with pytest.raises(RuntimeError):
         z.add_description_note("123", NOTE)
     assert ("DELETE", "/records/123/draft", None) in z.calls
+
+
+def test_dry_run_is_refused_for_uploads(monkeypatch, tmp_path):
+    # An upload must never take --dry-run as "do nothing" and then publish
+    import sys
+    from src import zenodo_upload
+    monkeypatch.setattr(sys, "argv", ["zenodo_upload", str(tmp_path), "--publish", "--dry-run"])
+    with pytest.raises(SystemExit) as e:
+        zenodo_upload.main()
+    assert e.value.code == 2
