@@ -947,7 +947,7 @@ def _run_scenario(name, limit_s=4, timeout=60):
     return json.loads(out.strip().splitlines()[-1])
 
 
-def test_coverage_counter_survives_an_idle_worker_killed():
+def test_coverage_counter_survives_idle_workers_killed():
     # A worker killed while waiting for work leaves the pool's task lock held;
     # collect() and the shutdown must still return within the limit plus the grace time
     r = _run_scenario("killed_idle")

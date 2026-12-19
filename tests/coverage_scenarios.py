@@ -31,12 +31,14 @@ def _add(counter, name, fn):
 def main(scenario: str, limit_s: float) -> None:
     counter = CoverageCounter(workers=2, wait_minutes=limit_s / 60)
     if scenario == "killed_idle":
-        # Both workers exist and are idle (waiting for work) when one is killed
+        # Both workers exist and are idle (waiting for work) when they are killed. One idle worker
+        # holds the task-queue lock while it waits; killing both makes sure the holder dies
         first = [counter.pool.apply_async(quick, ()) for _ in range(4)]
         for r in first:
             r.get(timeout=60)
         time.sleep(1)
-        os.kill(counter.pool._pool[0].pid, signal.SIGKILL)
+        for proc in list(counter.pool._pool):
+            os.kill(proc.pid, signal.SIGKILL)
         time.sleep(1)
         _add(counter, "after_kill", quick)
     elif scenario == "killed_busy":
