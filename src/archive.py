@@ -785,6 +785,13 @@ def locate_members(shard_path: Path, metas: Dict[str, Dict]) -> None:
 
 
 
+def _lower_priority() -> None:
+    try:
+        os.nice(19)
+    except (AttributeError, OSError):   # not available on every platform
+        pass
+
+
 class CoverageCounter:
     """Counts trips without stop times in worker processes while the build goes on.
 
@@ -797,7 +804,9 @@ class CoverageCounter:
 
     def __init__(self, workers: int = 2, wait_minutes: float = 5.0):
         self.workers, self.wait_minutes = workers, wait_minutes
-        self.pool = multiprocessing.get_context("spawn").Pool(workers) if workers > 0 else None
+        # Lowest CPU priority: downloads, hashing and bundling in the main process come first
+        self.pool = (multiprocessing.get_context("spawn").Pool(workers, initializer=_lower_priority)
+                     if workers > 0 else None)
         self.pending = []
 
     def submit(self, shard_path: Path, member: str) -> None:
