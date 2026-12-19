@@ -1,0 +1,65 @@
+name: Add caveat to a published version
+
+# Puts an HTML note from provenance/caveats/ at the start of the description of
+# one published Zenodo version (no new version; the files stay as published).
+# Manual only. The default is a dry run, which reads the public record, prints
+# the description before and after, and changes nothing. Untick "dry_run" to
+# apply the note after checking that output.
+
+on:
+  workflow_dispatch:
+    inputs:
+      record_id:
+        description: 'Zenodo record ID of the published version (e.g. 24860758)'
+        required: true
+        type: string
+      note_file:
+        description: 'Note in provenance/caveats/ (e.g. provenance/caveats/2026-12-05-raw-gb-bods.html)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Dry run: print the change, do not apply it'
+        required: true
+        default: true
+        type: boolean
+
+# Same group as the archive workflow: never edit a record while a version is uploaded
+concurrency:
+  group: transitous-archive
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  caveat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --all-extras --dev
+      - name: Check inputs
+        env:
+          RECORD_ID: ${{ inputs.record_id }}
+          NOTE_FILE: ${{ inputs.note_file }}
+        run: |
+          case "$RECORD_ID" in ''|*[!0-9]*) echo "record_id must be a number"; exit 1 ;; esac
+          case "$NOTE_FILE" in provenance/caveats/*.html) ;; *) echo "note_file must be provenance/caveats/*.html"; exit 1 ;; esac
+          case "$NOTE_FILE" in *..*) echo "note_file must not contain .."; exit 1 ;; esac
+          test -f "$NOTE_FILE"
+      - name: Dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          RECORD_ID: ${{ inputs.record_id }}
+          NOTE_FILE: ${{ inputs.note_file }}
+          ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
+        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE" --dry-run
+      - name: Apply
+        if: ${{ !inputs.dry_run }}
+        env:
+          RECORD_ID: ${{ inputs.record_id }}
+          NOTE_FILE: ${{ inputs.note_file }}
+          ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
+          ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
+        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE"

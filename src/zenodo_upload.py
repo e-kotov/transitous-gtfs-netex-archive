@@ -43,8 +43,9 @@ class Zenodo:
     def __init__(self, base: str, token: str):
         self.base = base
         self.s = requests.Session()
-        self.s.headers.update({"Authorization": f"Bearer {token}",
-                               "Accept": "application/vnd.inveniordm.v1+json"})
+        self.s.headers.update({"Accept": "application/vnd.inveniordm.v1+json"})
+        if token:   # without one, only public reads work (used by dry runs)
+            self.s.headers["Authorization"] = f"Bearer {token}"
 
     def _call(self, method: str, path: str, retries: int = 5, **kw) -> Dict:
         """One API call. GET, PUT and DELETE are retried on 429, 5xx and network
@@ -160,6 +161,43 @@ class Zenodo:
             self.discard(rid)   # drops only the unpublished edit; the published record stays
             raise
         print(f"Record {rid} now links to {doi}")
+        return True
+
+    def add_description_note(self, rid: str, note: str, dry_run: bool = False) -> bool:
+        """Put a note at the start of a published record's description, in place.
+
+        Only the description changes: no new version, and the files (00_README.md
+        included) stay as published. Returns False if the description already
+        contains the note. With dry_run, prints the description before and after
+        and changes nothing (one GET request).
+        """
+        rec = self._call("GET", f"/records/{rid}")
+        old = rec["metadata"].get("description", "")
+        note = note.strip()
+        if note in old:
+            print(f"Record {rid} already has this note; nothing to change.")
+            return False
+        new = note + "\n" + old
+        if dry_run:
+            print(f"Dry run: record {rid} ({rec['metadata'].get('title', '')})")
+            print("--- description now ---\n" + old)
+            print("--- description after ---\n" + new)
+            print("--- end; nothing was changed ---")
+            return True
+        draft = self._call("POST", f"/records/{rid}/draft")   # edit draft of the published record
+        try:
+            meta = draft["metadata"]
+            if meta.get("description", "") != old:
+                raise RuntimeError("the description changed between reading and editing; nothing was published")
+            meta["description"] = new
+            self._call("PUT", f"/records/{rid}/draft", json={
+                "metadata": meta, "files": {"enabled": True}, "access": draft["access"],
+                "pids": draft.get("pids", {})})
+            self.publish(rid)
+        except BaseException:
+            self.discard(rid)   # drops only the unpublished edit; the published record stays
+            raise
+        print(f"Record {rid}: note added to the description")
         return True
 
     def reserve_doi(self, rid: str) -> Dict:
@@ -419,6 +457,11 @@ def main():
     ap.add_argument("--add-variant-link", nargs=2, metavar=("RECORD_ID", "COMPANION_DOI"),
                     help="Add the other record's concept DOI to a published version without creating a new "
                          "version (use for the first version of a record).")
+    ap.add_argument("--add-description-note", nargs=2, metavar=("RECORD_ID", "NOTE_FILE"),
+                    help="Put the HTML note in NOTE_FILE at the start of a published version's description, "
+                         "without creating a new version (for problems found after publication).")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="With --add-description-note: print the description before and after, change nothing.")
     ap.add_argument("--concept-id", help="Zenodo concept ID for the build's variant (default: ZENODO_CONCEPT_ID_<VARIANT>).")
     ap.add_argument("--sandbox", action="store_true",
                     default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true",
@@ -435,7 +478,7 @@ def main():
     args = ap.parse_args()
 
     token = os.environ.get("ZENODO_TOKEN")
-    if not token:
+    if not token and not (args.add_description_note and args.dry_run):   # a dry run reads only the public record
         sys.exit("Set ZENODO_TOKEN.")
     base = SANDBOX if args.sandbox else PRODUCTION
     print(f"Target: {base}", flush=True)
@@ -445,6 +488,14 @@ def main():
             sys.exit(f"Record {args.discard_draft} is published; only unpublished drafts are discarded.")
         if not zen.discard(args.discard_draft):
             sys.exit(1)
+        return
+    if args.add_description_note:
+        rid, note_file = args.add_description_note
+        try:
+            Zenodo(base, token or "").add_description_note(rid, Path(note_file).read_text(encoding="utf-8"),
+                                                          dry_run=args.dry_run)
+        except RuntimeError as e:
+            sys.exit(f"Adding the note failed: {e}")
         return
     if args.add_variant_link:
         rid, doi = args.add_variant_link
