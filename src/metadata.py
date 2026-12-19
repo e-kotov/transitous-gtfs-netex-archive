@@ -105,6 +105,11 @@ CATALOG_FIELDS = [
     ("agency_count", "integer", "sc:Integer", "Number of data rows in agency.txt.", {"minimum": 0}),
     ("route_count", "integer", "sc:Integer", "Number of data rows in routes.txt.", {"minimum": 0}),
     ("trip_count", "integer", "sc:Integer", "Number of data rows in trips.txt.", {"minimum": 0}),
+    ("trips_without_stop_times", "integer", "sc:Integer",
+     "Number of distinct trip IDs in trips.txt that have no row in stop_times.txt. Such trips cannot be "
+     "routed. A large value, especially when the missing trips are the last trip IDs of a stop_times.txt "
+     "sorted by trip_id, can mean that the publisher's stop_times.txt was cut short. Empty when trips.txt "
+     "or stop_times.txt or their trip_id column is missing.", {"minimum": 0}),
     ("stop_count", "integer", "sc:Integer", "Number of data rows in stops.txt across all location types.", {"minimum": 0}),
     ("min_lon", "number", "sc:Float",
      "Western bound of stop coordinates in WGS 84 degrees. For feeds with at least 1,000 located stops, "
@@ -201,7 +206,7 @@ def catalog_row(feed: Dict) -> Dict[str, str]:
         "registry_id": feed.get("registry_id", "") or "",
     }
     for key in ("parse_status", "service_start", "service_end", "agency_count", "route_count",
-                "trip_count", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
+                "trip_count", "trips_without_stop_times", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
         value = feed.get(key)
         row[key] = "" if value is None else str(value)
     return {k: str(v) for k, v in row.items()}

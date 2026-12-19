@@ -11,11 +11,17 @@ from src.archive import locate_members
 from src.feedstats import bbox, gtfs_stats
 
 
-def _gtfs(path, stops):
+STOP_TIMES = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + "".join(
+    f"{t},08:0{k}:00,08:0{k}:00,s{k},{k}\n" for t in ("t1", "t2", "t3") for k in range(3))
+
+
+def _gtfs(path, stops, stop_times=STOP_TIMES):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("agency.txt", "agency_id,agency_name\na,A\n")
         z.writestr("routes.txt", "route_id\nr1\nr2\n")
-        z.writestr("trips.txt", "trip_id\nt1\n")
+        z.writestr("trips.txt", "route_id,service_id,trip_id\nr1,s,t1\nr1,s,t2\nr2,s,t3\n")
+        if stop_times is not None:
+            z.writestr("stop_times.txt", stop_times)
         z.writestr("calendar.txt", "service_id,start_date,end_date\ns,20260105,20260630\n")
         z.writestr("calendar_dates.txt", "service_id,date,exception_type\ns,20260801,1\ns,20250101,2\n"
                    "s,20260231,1\ns,99991231,1\n")
@@ -54,9 +60,29 @@ def test_gtfs_stats(tmp_path):
     assert s["parse_status"] == "ok"
     # calendar_dates removals (exception_type 2) do not extend the range
     assert (s["service_start"], s["service_end"]) == ("2026-01-05", "2026-08-01")
-    assert (s["agency_count"], s["route_count"], s["trip_count"], s["stop_count"]) == (1, 2, 1, 4)
+    assert (s["agency_count"], s["route_count"], s["trip_count"], s["stop_count"]) == (1, 2, 3, 4)
+    assert s["trips_without_stop_times"] == 0
     # (0, 0) placeholders and empty coordinates are ignored
     assert (s["min_lon"], s["min_lat"], s["max_lon"], s["max_lat"]) == (28.8, 46.5, 29.1, 47.0)
+
+
+def test_trips_without_stop_times_detects_cut_between_rows(tmp_path):
+    # A stop_times.txt sorted by trip_id and cut after a complete row, partway through
+    # trip t2: the file still parses and ends with a newline, but t3 has no stop times
+    # (the defect of the Great Britain BODS feed of 27 November 2026).
+    cut = STOP_TIMES[:STOP_TIMES.index("t2,08:01")]
+    assert cut.endswith("\n")
+    p = tmp_path / "gb_cut.gtfs.zip"
+    _gtfs(p, [(52.0, -1.0)], stop_times=cut)
+    s = gtfs_stats(p)
+    assert s["parse_status"] == "ok"
+    assert (s["trip_count"], s["trips_without_stop_times"]) == (3, 1)
+
+
+def test_trips_without_stop_times_empty_when_table_missing(tmp_path):
+    p = tmp_path / "xx_nost.gtfs.zip"
+    _gtfs(p, [(52.0, -1.0)], stop_times=None)
+    assert gtfs_stats(p)["trips_without_stop_times"] is None
 
 
 def test_gtfs_stats_bad_inputs(tmp_path):
