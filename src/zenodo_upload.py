@@ -198,7 +198,7 @@ class Zenodo:
             original = draft["metadata"]
             if original.get("description", "") != old:
                 raise RuntimeError("the description changed between reading and editing; nothing was published")
-            meta = dict(original, description=new)
+            meta = _for_update(dict(original, description=new))
             saved = self._call("PUT", f"/records/{rid}/draft", json={
                 "metadata": meta, "files": {"enabled": True}, "access": draft["access"],
                 "pids": draft.get("pids", {})})
@@ -258,6 +258,23 @@ class Zenodo:
 
     def publish(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/actions/publish", timeout=600)
+
+
+def _for_update(meta: Dict) -> Dict:
+    """Draft metadata in the form Zenodo accepts back.
+
+    Zenodo returns an affiliation from its vocabulary with the vocabulary's
+    `identifiers` (ROR, GRID, ISNI) filled in, and rejects that key on update
+    ("Unknown field"), which would drop the creators or contributors. The `id`
+    alone selects the same entry, and Zenodo fills the rest in again.
+    """
+    out = dict(meta)
+    for role in ("creators", "contributors"):
+        if role in out:
+            out[role] = [dict(p, affiliations=[{k: v for k, v in a.items() if k != "identifiers"}
+                                               for a in p["affiliations"]])
+                         if p.get("affiliations") else p for p in out[role]]
+    return out
 
 
 def _changed_fields(before: Dict, after: Dict, ignore=()) -> list:

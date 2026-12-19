@@ -142,3 +142,44 @@ def test_dry_run_never_sends_the_token(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["zenodo_upload", "--add-description-note", "123", str(note), "--dry-run"])
     zenodo_upload.main()
     assert seen == {"auth": None, "dry_run": True}
+
+
+AFFILIATION = {"id": "01k97gp34", "name": "TU Dortmund University",
+               "identifiers": [{"identifier": "01k97gp34", "scheme": "ror"}]}
+META_WITH_AFFILIATION = dict(META, creators=[{"person_or_org": {"name": "A"}},
+                                             {"person_or_org": {"name": "B"}, "affiliations": [AFFILIATION]}],
+                             contributors=[{"person_or_org": {"name": "C"}, "affiliations": [AFFILIATION]}])
+
+
+class VocabularyZenodo(FakeZenodo):
+    """Like Zenodo (seen on the sandbox, December 2026): it returns a vocabulary affiliation with its
+    `identifiers`, rejects that key on update, and fills it in again from the `id`."""
+
+    def _call(self, method, path, retries=5, **kw):
+        if method != "PUT":
+            return super()._call(method, path, retries, **kw)
+        self.calls.append((method, path, kw.get("json")))
+        sent = copy.deepcopy(kw["json"]["metadata"])
+        errors = []
+        for role in ("creators", "contributors"):
+            for i, person in enumerate(sent.get(role, [])):
+                for j, aff in enumerate(person.get("affiliations", [])):
+                    if "identifiers" in aff:
+                        errors.append({"field": f"metadata.{role}.{i}.affiliations.{j}.identifiers",
+                                       "messages": ["Unknown field."]})
+                    elif aff.get("id") == AFFILIATION["id"]:
+                        aff.update(AFFILIATION)
+        if errors:   # Zenodo saves the draft without the rejected people
+            sent = {k: v for k, v in sent.items() if k not in ("creators", "contributors")}
+        self.saved = sent
+        return {"metadata": copy.deepcopy(sent), **({"errors": errors} if errors else {})}
+
+
+def test_vocabulary_affiliations_survive_the_edit():
+    z = VocabularyZenodo(meta=META_WITH_AFFILIATION)
+    assert z.add_description_note("123", NOTE)
+    put = next(body for m, _, body in z.calls if m == "PUT")["metadata"]
+    assert put["creators"][1]["affiliations"] == [{"id": "01k97gp34", "name": "TU Dortmund University"}]
+    assert put["contributors"][0]["affiliations"] == [{"id": "01k97gp34", "name": "TU Dortmund University"}]
+    assert put["creators"][0] == {"person_or_org": {"name": "A"}}
+    assert z.published == dict(META_WITH_AFFILIATION, description=NOTE + "\n" + META["description"])
