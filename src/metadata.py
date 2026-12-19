@@ -113,6 +113,14 @@ CATALOG_FIELDS = [
     ("min_lat", "number", "sc:Float", "Southern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
     ("max_lon", "number", "sc:Float", "Eastern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -180, "maximum": 180}),
     ("max_lat", "number", "sc:Float", "Northern bound of stop coordinates in WGS 84 degrees; uses the same trimming rule as min_lon.", {"minimum": -90, "maximum": 90}),
+    ("trips_without_stop_times", "integer", "sc:Integer",
+     "Number of distinct trip IDs in trips.txt that have no row in stop_times.txt. Such trips cannot be "
+     "routed. A large value, especially when the missing trips are the last trip IDs of a stop_times.txt "
+     "sorted by trip_id, can mean that the publisher's stop_times.txt was cut short. Empty when trips.txt "
+     "or stop_times.txt or their trip_id column is missing or unreadable (not_countable in "
+     "transitous_snapshot.trips_without_stop_times of datapackage.json), or when the count did not finish "
+     "within the build's time limit (not_counted_feeds there). Last column of catalog.csv, added in December "
+     "2026, so that readers by position are not shifted.", {"minimum": 0}),
 ]
 CATALOG_COLUMNS = [f[0] for f in CATALOG_FIELDS]
 
@@ -201,7 +209,7 @@ def catalog_row(feed: Dict) -> Dict[str, str]:
         "registry_id": feed.get("registry_id", "") or "",
     }
     for key in ("parse_status", "service_start", "service_end", "agency_count", "route_count",
-                "trip_count", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
+                "trip_count", "trips_without_stop_times", "stop_count", "min_lon", "min_lat", "max_lon", "max_lat"):
         value = feed.get(key)
         row[key] = "" if value is None else str(value)
     return {k: str(v) for k, v in row.items()}

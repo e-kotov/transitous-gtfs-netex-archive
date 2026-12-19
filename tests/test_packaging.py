@@ -11,11 +11,17 @@ from src.archive import locate_members
 from src.feedstats import bbox, gtfs_stats
 
 
-def _gtfs(path, stops):
+STOP_TIMES = "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n" + "".join(
+    f"{t},08:0{k}:00,08:0{k}:00,s{k},{k}\n" for t in ("t1", "t2", "t3") for k in range(3))
+
+
+def _gtfs(path, stops, stop_times=STOP_TIMES):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("agency.txt", "agency_id,agency_name\na,A\n")
         z.writestr("routes.txt", "route_id\nr1\nr2\n")
-        z.writestr("trips.txt", "trip_id\nt1\n")
+        z.writestr("trips.txt", "route_id,service_id,trip_id\nr1,s,t1\nr1,s,t2\nr2,s,t3\n")
+        if stop_times is not None:
+            z.writestr("stop_times.txt", stop_times)
         z.writestr("calendar.txt", "service_id,start_date,end_date\ns,20260105,20260630\n")
         z.writestr("calendar_dates.txt", "service_id,date,exception_type\ns,20260801,1\ns,20250101,2\n"
                    "s,20260231,1\ns,99991231,1\n")
@@ -54,9 +60,29 @@ def test_gtfs_stats(tmp_path):
     assert s["parse_status"] == "ok"
     # calendar_dates removals (exception_type 2) do not extend the range
     assert (s["service_start"], s["service_end"]) == ("2026-01-05", "2026-08-01")
-    assert (s["agency_count"], s["route_count"], s["trip_count"], s["stop_count"]) == (1, 2, 1, 4)
+    assert (s["agency_count"], s["route_count"], s["trip_count"], s["stop_count"]) == (1, 2, 3, 4)
+    assert s["trips_without_stop_times"] == 0
     # (0, 0) placeholders and empty coordinates are ignored
     assert (s["min_lon"], s["min_lat"], s["max_lon"], s["max_lat"]) == (28.8, 46.5, 29.1, 47.0)
+
+
+def test_trips_without_stop_times_detects_cut_between_rows(tmp_path):
+    # A stop_times.txt sorted by trip_id and cut after a complete row, partway through
+    # trip t2: the file still parses and ends with a newline, but t3 has no stop times
+    # (the defect of the Great Britain BODS feed of 27 November 2026).
+    cut = STOP_TIMES[:STOP_TIMES.index("t2,08:01")]
+    assert cut.endswith("\n")
+    p = tmp_path / "gb_cut.gtfs.zip"
+    _gtfs(p, [(52.0, -1.0)], stop_times=cut)
+    s = gtfs_stats(p)
+    assert s["parse_status"] == "ok"
+    assert (s["trip_count"], s["trips_without_stop_times"]) == (3, 1)
+
+
+def test_trips_without_stop_times_empty_when_table_missing(tmp_path):
+    p = tmp_path / "xx_nost.gtfs.zip"
+    _gtfs(p, [(52.0, -1.0)], stop_times=None)
+    assert gtfs_stats(p)["trips_without_stop_times"] is None
 
 
 def test_gtfs_stats_bad_inputs(tmp_path):
@@ -830,3 +856,114 @@ def test_zenodo_description_names_companion_doi():
         desc = z.build_metadata(prov, summ)["description"]
         assert f'<b>{other}</b> (a separate Zenodo record; search Zenodo for' in desc
         assert "{companion_record}" not in desc and "Related works" not in desc
+
+
+def _shard_with_feeds(tmp_path):
+    """A stored shard holding one complete feed and one with a row-aligned cut."""
+    good, cut = tmp_path / "md_good.gtfs.zip", tmp_path / "gb_cut.gtfs.zip"
+    _gtfs(good, [(47.0, 28.8)])
+    _gtfs(cut, [(52.0, -1.0)], stop_times=STOP_TIMES[:STOP_TIMES.index("t2,08:01")])
+    shard = tmp_path / "feeds_gm.zip"
+    with zipfile.ZipFile(shard, "w", zipfile.ZIP_STORED) as zf:
+        for p in (good, cut):
+            zf.write(p, p.name)
+    return shard
+
+
+def test_coverage_counter_reads_feeds_inside_the_shard(tmp_path):
+    from src.archive import CoverageCounter
+    shard = _shard_with_feeds(tmp_path)
+    counter = CoverageCounter(workers=1, wait_minutes=2)
+    counter.submit(shard, "md_good.gtfs.zip")
+    counter.submit(shard, "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {"md_good.gtfs.zip": 0, "gb_cut.gtfs.zip": 1}
+    assert (summary["counted"], summary["not_counted"]) == (2, 0)
+
+
+def test_coverage_counter_reports_feeds_that_cannot_be_counted(tmp_path):
+    # A feed without stop_times.txt finishes with no value: "not countable", not "not counted in time"
+    from src.archive import CoverageCounter
+    nost = tmp_path / "xx_nost.gtfs.zip"
+    _gtfs(nost, [(52.0, -1.0)], stop_times=None)
+    shard = tmp_path / "feeds_x.zip"
+    with zipfile.ZipFile(shard, "w", zipfile.ZIP_STORED) as zf:
+        zf.write(nost, nost.name)
+    counter = CoverageCounter(workers=1, wait_minutes=2)
+    counter.submit(shard, "xx_nost.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {"xx_nost.gtfs.zip": None}
+    assert (summary["not_countable"], summary["not_counted"]) == (1, 0)
+    assert summary["not_countable_feeds"] == ["xx_nost.gtfs.zip"] and "not_counted_feeds" not in summary
+
+
+def test_catalog_column_is_appended_last():
+    # Readers of catalog.csv by position must not shift
+    from src.metadata import CATALOG_COLUMNS
+    assert CATALOG_COLUMNS[-1] == "trips_without_stop_times"
+    assert CATALOG_COLUMNS[-5:-1] == ["min_lon", "min_lat", "max_lon", "max_lat"]
+
+
+def test_coverage_counter_stops_at_the_wait_limit(tmp_path):
+    # With no time to wait, an unfinished count stays empty instead of delaying the build
+    from src.archive import CoverageCounter
+    shard = _shard_with_feeds(tmp_path)
+    counter = CoverageCounter(workers=1, wait_minutes=0)
+    counter.submit(shard, "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {"gb_cut.gtfs.zip": None}
+    assert summary["not_counted"] == 1
+    assert summary["not_counted_feeds"] == ["gb_cut.gtfs.zip"]   # named in datapackage.json
+
+
+def test_coverage_counter_disabled(tmp_path):
+    from src.archive import CoverageCounter
+    counter = CoverageCounter(workers=0)
+    counter.submit(_shard_with_feeds(tmp_path), "gb_cut.gtfs.zip")
+    values, summary = counter.collect(verbose=False)
+    assert values == {} and summary["counted"] == 0
+
+
+def _run_scenario(name, limit_s=4, timeout=60):
+    """Run a CoverageCounter failure scenario in its own process; a hang fails the test."""
+    import json, os, subprocess, sys
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    import signal
+    proc = subprocess.Popen([sys.executable, "-m", "tests.coverage_scenarios", name, str(limit_s)],
+                            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)   # the scenario and its worker processes
+        proc.communicate()
+        pytest.fail(f"{name}: the build would hang (no exit within {timeout} s)")
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)   # workers left running by a failed scenario
+        except (ProcessLookupError, PermissionError):
+            pass
+    assert proc.returncode == 0, err[-2000:]
+    return json.loads(out.strip().splitlines()[-1])
+
+
+def test_coverage_counter_survives_idle_workers_killed():
+    # A worker killed while waiting for work leaves the pool's task lock held;
+    # collect() and the shutdown must still return within the limit plus the grace time
+    r = _run_scenario("killed_idle")
+    assert r["collect_seconds"] <= 4 + 10
+    assert r["values"] == {"after_kill": None} or r["values"] == {"after_kill": 0}
+
+
+def test_coverage_counter_survives_a_busy_worker_killed():
+    r = _run_scenario("killed_busy")
+    assert r["collect_seconds"] <= 4 + 10
+    assert r["values"] == {"busy_1": None, "busy_2": None}
+    assert r["summary"]["not_counted"] == 2
+
+
+def test_coverage_counter_stops_a_count_running_at_the_limit():
+    r = _run_scenario("running_at_limit")
+    assert 3 <= r["collect_seconds"] <= 4 + 10
+    assert r["values"] == {"quick": 0, "slow": None}
+    assert r["summary"]["not_counted_feeds"] == ["slow"]

@@ -13,7 +13,13 @@ env:
 
 jobs:
   unit:
-    runs-on: ubuntu-24.04
+    # The archive job runs on ubuntu-24.04-arm; the worker-process tests must pass there too
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

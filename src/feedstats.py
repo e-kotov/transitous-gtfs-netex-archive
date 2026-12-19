@@ -6,14 +6,20 @@ Reads a GTFS ZIP without extracting it and returns the service date range,
 counts of agencies, routes, trips and stops, and the bounding box of stops.
 Feeds that cannot be read are not an error: they get `parse_status` other
 than "ok" and empty statistics, so one broken raw feed never fails a build.
+
+It also counts trips in trips.txt that have no row in stop_times.txt. A
+stop_times.txt that the publisher cut short can still be a valid CSV that
+ends with a complete row and a newline, so parsing alone does not reveal it;
+the trips that lost all their stop times do.
 """
 
 import csv
 import io
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterator, Optional
+from typing import Dict, Iterator, Optional, Set, Tuple
 
 STAT_FIELDS = [
     "feed_format",
@@ -23,6 +29,7 @@ STAT_FIELDS = [
     "agency_count",
     "route_count",
     "trip_count",
+    "trips_without_stop_times",
     "stop_count",
     "min_lon",
     "min_lat",
@@ -56,6 +63,59 @@ def _count(zf: zipfile.ZipFile, name: str) -> Optional[int]:
     return sum(1 for _ in _rows(zf, member))
 
 
+def _distinct(zf: zipfile.ZipFile, member: str, column: str) -> Optional[Set[str]]:
+    """Distinct stripped values of one column; None when the column is missing."""
+    with zf.open(member) as raw:
+        text = io.TextIOWrapper(raw, encoding="utf-8-sig", errors="replace", newline="")
+        reader = csv.reader(text)
+        header = [f.strip() for f in next(reader, [])]
+        if column not in header:
+            return None
+        i = header.index(column)
+        return {row[i].strip() for row in reader if len(row) > i}
+
+
+def trips_without_stop_times(zf: zipfile.ZipFile) -> Optional[int]:
+    """Number of distinct trip IDs in trips.txt with no row in stop_times.txt.
+
+    None when either table or its trip_id column is missing. Frequency-based
+    trips also need stop_times.txt rows, so in a complete feed this is 0.
+    """
+    trips_member = _find_member(zf, "trips.txt")
+    times_member = _find_member(zf, "stop_times.txt")
+    if trips_member is None or times_member is None:
+        return None
+    trips = _distinct(zf, trips_member, "trip_id")
+    timed = _distinct(zf, times_member, "trip_id")
+    if trips is None or timed is None:
+        return None
+    return len(trips - timed)
+
+
+def _safe_coverage(zf: zipfile.ZipFile) -> Optional[int]:
+    """trips_without_stop_times(), or None if the feed cannot be read for it."""
+    try:    # a problem in stop_times.txt must not empty the other statistics
+        return trips_without_stop_times(zf)
+    except Exception:
+        return None
+
+
+def shard_coverage(shard_path: str, member: str) -> Tuple[str, Optional[int], float]:
+    """Count trips without stop times of one feed stored in a shard.
+
+    Reads the feed in place: shard members are stored uncompressed, so the
+    member is a seekable ZIP. Returns (member, count or None, seconds);
+    a top-level function so that a worker process can run it.
+    """
+    start = time.monotonic()
+    try:
+        with zipfile.ZipFile(shard_path) as shard, shard.open(member) as raw, zipfile.ZipFile(raw) as zf:
+            value = _safe_coverage(zf)
+    except Exception:
+        value = None
+    return member, value, round(time.monotonic() - start, 1)
+
+
 def _date(value: Optional[str]) -> Optional[str]:
     """GTFS YYYYMMDD -> ISO YYYY-MM-DD; None for anything else."""
     value = (value or "").strip()
@@ -87,8 +147,12 @@ def bbox(lons, lats):
     return tuple(round(v, 6) for v in (lons[k], lats[k], lons[n - 1 - k], lats[n - 1 - k]))
 
 
-def gtfs_stats(path: Path) -> Dict[str, object]:
-    """Summarise one feed file. Never raises for bad feed content."""
+def gtfs_stats(path: Path, coverage: bool = True) -> Dict[str, object]:
+    """Summarise one feed file. Never raises for bad feed content.
+
+    With coverage=False, trips_without_stop_times is left None; the archive
+    build counts it separately in worker processes (shard_coverage).
+    """
     name = path.name
     stats: Dict[str, object] = {f: None for f in STAT_FIELDS}
     if name.endswith(".netex.zip"):
@@ -123,6 +187,8 @@ def gtfs_stats(path: Path) -> Dict[str, object]:
             stats["agency_count"] = _count(zf, "agency.txt")
             stats["route_count"] = _count(zf, "routes.txt")
             stats["trip_count"] = _count(zf, "trips.txt")
+            if coverage:
+                stats["trips_without_stop_times"] = _safe_coverage(zf)
 
             n = 0
             lons, lats = [], []
