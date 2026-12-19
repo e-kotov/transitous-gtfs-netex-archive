@@ -43,8 +43,9 @@ class Zenodo:
     def __init__(self, base: str, token: str):
         self.base = base
         self.s = requests.Session()
-        self.s.headers.update({"Authorization": f"Bearer {token}",
-                               "Accept": "application/vnd.inveniordm.v1+json"})
+        self.s.headers.update({"Accept": "application/vnd.inveniordm.v1+json"})
+        if token:   # without one, only public reads work (used by dry runs)
+            self.s.headers["Authorization"] = f"Bearer {token}"
 
     def _call(self, method: str, path: str, retries: int = 5, **kw) -> Dict:
         """One API call. GET, PUT and DELETE are retried on 429, 5xx and network
@@ -162,6 +163,72 @@ class Zenodo:
         print(f"Record {rid} now links to {doi}")
         return True
 
+    def add_description_note(self, rid: str, note: str, dry_run: bool = False) -> bool:
+        """Put a note at the start of a published record's description, in place.
+
+        Only the description changes: no new version, and the files (00_README.md
+        included) stay as published. Returns False if the description already
+        contains the note. With dry_run, prints the description before and after
+        and changes nothing (one GET request).
+
+        It refuses to start if an edit draft of the record already exists with
+        other changes (it would publish or discard them), and it discards its own
+        draft without publishing if Zenodo reports errors for the update or
+        changes any metadata other than the description.
+        """
+        rec = self._call("GET", f"/records/{rid}")
+        old = rec["metadata"].get("description", "")
+        note = note.strip()
+        if note in old:
+            print(f"Record {rid} already has this note; nothing to change.")
+            return False
+        new = note + "\n" + old
+        if dry_run:
+            print(f"Dry run: record {rid} ({rec['metadata'].get('title', '')})")
+            print("--- description now ---\n" + old)
+            print("--- description after ---\n" + new)
+            print("--- end; nothing was changed ---")
+            return True
+        existing = self._existing_draft(rid)
+        if existing is not None and existing.get("metadata") != rec["metadata"]:
+            raise RuntimeError(f"record {rid} already has an edit draft with other changes; publish or discard "
+                               "it on Zenodo first (nothing was changed)")
+        draft = self._call("POST", f"/records/{rid}/draft")   # edit draft of the published record
+        try:
+            original = draft["metadata"]
+            if original.get("description", "") != old:
+                raise RuntimeError("the description changed between reading and editing; nothing was published")
+            meta = _for_update(dict(original, description=new))
+            saved = self._call("PUT", f"/records/{rid}/draft", json={
+                "metadata": meta, "files": {"enabled": True}, "access": draft["access"],
+                "pids": draft.get("pids", {})})
+            if saved.get("errors"):
+                raise RuntimeError(f"Zenodo reported errors for the update, nothing was published: {saved['errors']}")
+            changed = _changed_fields(original, saved.get("metadata", {}), ignore=("description",))
+            if changed or saved.get("metadata", {}).get("description") != new:
+                raise RuntimeError("Zenodo saved other metadata than requested (fields: "
+                                   f"{', '.join(changed) or 'description'}); nothing was published")
+            self.publish(rid)
+        except BaseException:
+            self.discard(rid)   # drops only the unpublished edit; the published record stays
+            raise
+        after = self._call("GET", f"/records/{rid}")
+        changed = _changed_fields(rec["metadata"], after["metadata"], ignore=("description",))
+        if changed:
+            raise RuntimeError(f"record {rid} was published with the note, but these fields changed too: "
+                               f"{', '.join(changed)}; check the record on Zenodo")
+        print(f"Record {rid}: note added to the description")
+        return True
+
+    def _existing_draft(self, rid: str) -> Optional[Dict]:
+        """The record's edit draft if one exists (HTTP 404 means none)."""
+        try:
+            return self._call("GET", f"/records/{rid}/draft", retries=3)
+        except RuntimeError as e:
+            if "HTTP 404" in str(e):
+                return None
+            raise
+
     def reserve_doi(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/pids/doi")
 
@@ -191,6 +258,28 @@ class Zenodo:
 
     def publish(self, rid: str) -> Dict:
         return self._call("POST", f"/records/{rid}/draft/actions/publish", timeout=600)
+
+
+def _for_update(meta: Dict) -> Dict:
+    """Draft metadata in the form Zenodo accepts back.
+
+    Zenodo returns an affiliation from its vocabulary with the vocabulary's
+    `identifiers` (ROR, GRID, ISNI) filled in, and rejects that key on update
+    ("Unknown field"), which would drop the creators or contributors. The `id`
+    alone selects the same entry, and Zenodo fills the rest in again.
+    """
+    out = dict(meta)
+    for role in ("creators", "contributors"):
+        if role in out:
+            out[role] = [dict(p, affiliations=[{k: v for k, v in a.items() if k != "identifiers"}
+                                               for a in p["affiliations"]])
+                         if p.get("affiliations") else p for p in out[role]]
+    return out
+
+
+def _changed_fields(before: Dict, after: Dict, ignore=()) -> list:
+    """Top-level metadata fields whose values differ, except those in `ignore`."""
+    return sorted(k for k in set(before) | set(after) if k not in ignore and before.get(k) != after.get(k))
 
 
 def today() -> str:
@@ -419,6 +508,11 @@ def main():
     ap.add_argument("--add-variant-link", nargs=2, metavar=("RECORD_ID", "COMPANION_DOI"),
                     help="Add the other record's concept DOI to a published version without creating a new "
                          "version (use for the first version of a record).")
+    ap.add_argument("--add-description-note", nargs=2, metavar=("RECORD_ID", "NOTE_FILE"),
+                    help="Put the HTML note in NOTE_FILE at the start of a published version's description, "
+                         "without creating a new version (for problems found after publication).")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="With --add-description-note: print the description before and after, change nothing.")
     ap.add_argument("--concept-id", help="Zenodo concept ID for the build's variant (default: ZENODO_CONCEPT_ID_<VARIANT>).")
     ap.add_argument("--sandbox", action="store_true",
                     default=os.environ.get("ZENODO_SANDBOX", "").lower() == "true",
@@ -433,9 +527,11 @@ def main():
     ap.add_argument("--draft-file", type=Path,
                     help="Write the open draft ID to this file until the upload ends (for cleanup after cancellation).")
     args = ap.parse_args()
+    if args.dry_run and not args.add_description_note:
+        ap.error("--dry-run works only with --add-description-note; an upload has no dry run")
 
     token = os.environ.get("ZENODO_TOKEN")
-    if not token:
+    if not token and not (args.add_description_note and args.dry_run):   # a dry run reads only the public record
         sys.exit("Set ZENODO_TOKEN.")
     base = SANDBOX if args.sandbox else PRODUCTION
     print(f"Target: {base}", flush=True)
@@ -445,6 +541,17 @@ def main():
             sys.exit(f"Record {args.discard_draft} is published; only unpublished drafts are discarded.")
         if not zen.discard(args.discard_draft):
             sys.exit(1)
+        return
+    if args.add_description_note:
+        rid, note_file = args.add_description_note
+        if not Path(note_file).name.startswith(f"{rid}-"):
+            sys.exit(f"The note file must be named {rid}-*.html for record {rid} (got {Path(note_file).name}).")
+        try:
+            # A dry run reads only the public record and never sends the token
+            Zenodo(base, "" if args.dry_run else token).add_description_note(
+                rid, Path(note_file).read_text(encoding="utf-8"), dry_run=args.dry_run)
+        except RuntimeError as e:
+            sys.exit(f"Adding the note failed: {e}")
         return
     if args.add_variant_link:
         rid, doi = args.add_variant_link
