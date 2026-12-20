@@ -9,6 +9,7 @@ whose name does not start with the record ID given.
 |---|---|---|
 | `24860758-gb-bods.html` | 24860758 (unprocessed, 2026-12-05) | Great Britain BODS feed: `stop_times.txt` and `shapes.txt` cut at about 6 GB by the publisher |
 | `24858425-gb-bods.html` | 24858425 (processed, 2026-12-05) | the same feed after Transitous processing |
+| `24847192-fr-normandy.html` | 24847192 (processed, 2026-03-02) | Normandy feed (`fr_base-de-donnees-multimodale-des-reseaux-de-transport-public-normands`): 28,327 of 70,844 trips (40.0%) have no stop times (probable cut inside `ATOUMOD006`) |
 
 ## Dry run (safe at any time)
 
