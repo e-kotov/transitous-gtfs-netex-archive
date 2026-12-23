@@ -23,6 +23,7 @@ after, and changes nothing. The workflow `.github/workflows/zenodo-caveat.yml` d
 Move the published note to `superseded/RECORD_ID-topic-DATE.html`, write the corrected one under the
 old name, and add `--replaces provenance/caveats/superseded/RECORD_ID-topic-DATE.html` (in the workflow:
 `replaces_file`). The command stops unless the description starts with exactly that earlier note.
+Neither note may begin with the other.
 
 ## After a change to the apply path: rehearse on the Zenodo sandbox
 

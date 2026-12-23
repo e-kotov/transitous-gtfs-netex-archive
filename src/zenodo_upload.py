@@ -174,7 +174,9 @@ class Zenodo:
 
         With replaces, the note takes the place of that earlier note. The
         description must start with exactly that text, and hold it only once.
-        Returns False if the note is already in that place.
+        Returns False if the note is already in that place. Neither note may
+        begin with the other: only then is it always clear which one is there,
+        so that a repeated run changes nothing.
 
         It refuses to start if an edit draft of the record already exists (it
         would publish or discard it), and it discards its own draft without
@@ -188,16 +190,18 @@ class Zenodo:
         replaces = replaces.strip() if replaces is not None else None
         if replaces is None:
             done = note in old
-        else:   # one note may begin with the other; then the longer one that fits is in place
-            done = old.startswith(note) and not (len(replaces) > len(note) and old.startswith(replaces))
+        else:
+            if not note or not replaces or note.startswith(replaces) or replaces.startswith(note):
+                raise RuntimeError("the note and the one it replaces must both have text, and neither may begin "
+                                   "with the other (nothing was changed)")
+            done = old.startswith(note)
         if done and not (replaces and replaces in old[len(note):]):
             print(f"Record {rid} already has this note; nothing to change.")
             return False
         if replaces is None:
             new = note + "\n" + old
         else:
-            if (done or not note or not replaces or not old.startswith(replaces) or old.count(replaces) != 1
-                    or note in old[len(replaces):]):
+            if done or not old.startswith(replaces) or old.count(replaces) != 1 or note in old:
                 raise RuntimeError(f"the description of record {rid} does not start with the note to replace, "
                                    "or holds one of the two notes a second time (nothing was changed)")
             new = note + old[len(replaces):]

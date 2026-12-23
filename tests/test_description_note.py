@@ -1,6 +1,7 @@
 """--add-description-note: what is sent to Zenodo, and every check that stops it."""
 
 import copy
+import itertools
 import sys
 
 import pytest
@@ -203,16 +204,38 @@ def test_replacing_needs_exactly_one_note_at_the_start(description):
     assert [c[0] for c in z.calls] == ["GET"]
 
 
-KEEP, BROKEN = "<p>Keep this.</p>", "<p>Broken link.</p>"
+@pytest.mark.parametrize("old, new", [(NOTE + NEW_NOTE, NOTE), (NOTE, NOTE + NEW_NOTE), (NOTE, NOTE), (NOTE, " \n"),
+                                      ("", NOTE)])
+def test_replacing_refuses_empty_notes_and_notes_that_begin_alike(old, new):
+    z = FakeZenodo(meta=dict(META, description=NOTE + "\n<p>Old text.</p>"))
+    with pytest.raises(RuntimeError, match="neither may begin"):
+        z.add_description_note("123", new, replaces=old)
+    assert [c[0] for c in z.calls] == ["GET"]
 
 
-@pytest.mark.parametrize("old, new", [(KEEP + BROKEN, KEEP), (KEEP, KEEP + BROKEN), (NOTE, NEW_NOTE)])
-def test_replacing_works_when_one_note_begins_with_the_other_and_only_once(old, new):
-    z = FakeZenodo(meta=dict(META, description=old + "\n<p>Old text.</p>"))
-    assert z.add_description_note("123", new, replaces=old)
-    assert z.published["description"] == new + "\n<p>Old text.</p>"
-    assert not z.add_description_note("123", new, replaces=old)   # a second run changes nothing
-    assert z.published["description"] == new + "\n<p>Old text.</p>"
+def test_replacing_never_loses_text_in_any_combination():
+    texts = ["".join(t) for n in range(5) for t in itertools.product("ab\n", repeat=n)]
+    notes = [t for t in texts if len(t) <= 3]
+    replaced = 0
+    for old_note, new_note in itertools.product(notes, repeat=2):
+        for description in texts:
+            z = FakeZenodo(meta={"description": description})
+            try:
+                changed = z.add_description_note("123", new_note, replaces=old_note)
+            except RuntimeError:
+                assert [c[0] for c in z.calls] == ["GET"]
+                continue
+            after = z.published["description"]
+            if changed:
+                assert description.startswith(old_note.strip())
+                assert after == new_note.strip() + description[len(old_note.strip()):]
+                replaced += 1
+            else:
+                assert after == description and after.startswith(new_note.strip()) and new_note.strip()
+            z.calls.clear()
+            assert not z.add_description_note("123", new_note, replaces=old_note)   # a second run changes nothing
+            assert z.published["description"] == after and [c[0] for c in z.calls] == ["GET"]
+    assert replaced > 100
 
 
 @pytest.mark.parametrize("description", [NOTE + "\n<p>Old text.</p>" + NEW_NOTE, NEW_NOTE + "\n<p>Old text.</p>" + NOTE])
