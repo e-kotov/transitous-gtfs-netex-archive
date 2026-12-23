@@ -18,9 +18,17 @@ whose name does not start with the record ID given.
 reads the public record with one GET request, sends no token, prints the description before and
 after, and changes nothing. The workflow `.github/workflows/zenodo-caveat.yml` does the same by default.
 
-## Before the first production use: rehearse on the Zenodo sandbox
+## Correcting a note
 
-The apply path (edit draft, update, publish) has not yet run against a real Zenodo. Rehearse it once:
+Move the published note to `superseded/RECORD_ID-topic-DATE.html`, write the corrected one under the
+old name, and add `--replaces provenance/caveats/superseded/RECORD_ID-topic-DATE.html` (in the workflow:
+`replaces_file`). The command stops unless the description starts with exactly that earlier note.
+Neither note may begin with the other.
+
+## After a change to the apply path: rehearse on the Zenodo sandbox
+
+The apply path (edit draft, update, publish) was rehearsed on the sandbox on 19 December 2026 and has
+since run on production records. After a change to it, rehearse again:
 
 1. **What is needed:**
    - a personal access token of a **sandbox.zenodo.org** account (not the production token), with the
@@ -37,7 +45,9 @@ The apply path (edit draft, update, publish) has not yet run against a real Zeno
 5. Run the dry run again: it must report that the note is already there (Zenodo stored the HTML unchanged).
 6. Also try it once with an edit draft left open in the web form: the command must refuse and change nothing.
 
-## Applying to a production record (after the rehearsal)
+## Applying to a production record
+
+Nobody may edit the record on zenodo.org while the workflow runs: a change saved in that moment would be lost.
 
 Start one workflow run at a time and wait for it to finish: the workflow shares the archive's concurrency
 group, which keeps only one waiting run, so a second dispatch replaces the waiting one and could displace

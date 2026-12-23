@@ -163,7 +163,8 @@ class Zenodo:
         print(f"Record {rid} now links to {doi}")
         return True
 
-    def add_description_note(self, rid: str, note: str, dry_run: bool = False) -> bool:
+    def add_description_note(self, rid: str, note: str, dry_run: bool = False,
+                             replaces: Optional[str] = None) -> bool:
         """Put a note at the start of a published record's description, in place.
 
         Only the description changes: no new version, and the files (00_README.md
@@ -171,28 +172,48 @@ class Zenodo:
         contains the note. With dry_run, prints the description before and after
         and changes nothing (one GET request).
 
-        It refuses to start if an edit draft of the record already exists with
-        other changes (it would publish or discard them), and it discards its own
-        draft without publishing if Zenodo reports errors for the update or
-        changes any metadata other than the description.
+        With replaces, the note takes the place of that earlier note. The
+        description must start with exactly that text, and hold it only once.
+        Returns False if the note is already in that place. Neither note may
+        begin with the other: only then is it always clear which one is there,
+        so that a repeated run changes nothing.
+
+        It refuses to start if an edit draft of the record already exists (it
+        would publish or discard it), and it discards its own draft without
+        publishing if Zenodo reports errors for the update or changes any
+        metadata other than the description. It cannot see an edit that someone
+        saves on Zenodo while it runs, so nobody else may edit the record then.
         """
         rec = self._call("GET", f"/records/{rid}")
         old = rec["metadata"].get("description", "")
         note = note.strip()
-        if note in old:
+        replaces = replaces.strip() if replaces is not None else None
+        if replaces is None:
+            done = note in old
+        else:
+            if not note or not replaces or note.startswith(replaces) or replaces.startswith(note):
+                raise RuntimeError("the note and the one it replaces must both have text, and neither may begin "
+                                   "with the other (nothing was changed)")
+            done = old.startswith(note)
+        if done and not (replaces and replaces in old[len(note):]):
             print(f"Record {rid} already has this note; nothing to change.")
             return False
-        new = note + "\n" + old
+        if replaces is None:
+            new = note + "\n" + old
+        else:
+            if done or not old.startswith(replaces) or old.count(replaces) != 1 or note in old:
+                raise RuntimeError(f"the description of record {rid} does not start with the note to replace, "
+                                   "or holds one of the two notes a second time (nothing was changed)")
+            new = note + old[len(replaces):]
         if dry_run:
             print(f"Dry run: record {rid} ({rec['metadata'].get('title', '')})")
             print("--- description now ---\n" + old)
             print("--- description after ---\n" + new)
             print("--- end; nothing was changed ---")
             return True
-        existing = self._existing_draft(rid)
-        if existing is not None and existing.get("metadata") != rec["metadata"]:
-            raise RuntimeError(f"record {rid} already has an edit draft with other changes; publish or discard "
-                               "it on Zenodo first (nothing was changed)")
+        if self._existing_draft(rid) is not None:   # it may hold changes to files or access, not only metadata
+            raise RuntimeError(f"record {rid} already has an edit draft; publish or discard it on Zenodo first "
+                               "(nothing was changed)")
         draft = self._call("POST", f"/records/{rid}/draft")   # edit draft of the published record
         try:
             original = draft["metadata"]
@@ -511,6 +532,8 @@ def main():
     ap.add_argument("--add-description-note", nargs=2, metavar=("RECORD_ID", "NOTE_FILE"),
                     help="Put the HTML note in NOTE_FILE at the start of a published version's description, "
                          "without creating a new version (for problems found after publication).")
+    ap.add_argument("--replaces", metavar="OLD_NOTE_FILE",
+                    help="With --add-description-note: put the note in place of this earlier note.")
     ap.add_argument("--dry-run", action="store_true",
                     help="With --add-description-note: print the description before and after, change nothing.")
     ap.add_argument("--concept-id", help="Zenodo concept ID for the build's variant (default: ZENODO_CONCEPT_ID_<VARIANT>).")
@@ -529,6 +552,8 @@ def main():
     args = ap.parse_args()
     if args.dry_run and not args.add_description_note:
         ap.error("--dry-run works only with --add-description-note; an upload has no dry run")
+    if args.replaces is not None and not args.add_description_note:
+        ap.error("--replaces works only with --add-description-note")
 
     token = os.environ.get("ZENODO_TOKEN")
     if not token and not (args.add_description_note and args.dry_run):   # a dry run reads only the public record
@@ -546,10 +571,13 @@ def main():
         rid, note_file = args.add_description_note
         if not Path(note_file).name.startswith(f"{rid}-"):
             sys.exit(f"The note file must be named {rid}-*.html for record {rid} (got {Path(note_file).name}).")
+        if args.replaces is not None and not Path(args.replaces).name.startswith(f"{rid}-"):
+            sys.exit(f"The note to replace must be named {rid}-*.html for record {rid} (got {Path(args.replaces).name}).")
         try:
+            old_note = Path(args.replaces).read_text(encoding="utf-8") if args.replaces is not None else None
             # A dry run reads only the public record and never sends the token
             Zenodo(base, "" if args.dry_run else token).add_description_note(
-                rid, Path(note_file).read_text(encoding="utf-8"), dry_run=args.dry_run)
+                rid, Path(note_file).read_text(encoding="utf-8"), dry_run=args.dry_run, replaces=old_note)
         except RuntimeError as e:
             sys.exit(f"Adding the note failed: {e}")
         return

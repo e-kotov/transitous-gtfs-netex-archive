@@ -30,6 +30,7 @@ uv run python -m src.zenodo_upload build/processed --publish        # uses ZENOD
 uv run python -m src.zenodo_upload --discard-draft RECORD_ID        # delete a draft after an interrupted upload
 uv run python -m src.zenodo_upload --add-variant-link RECORD_ID COMPANION_DOI   # link a first version to the other record
 uv run python -m src.zenodo_upload --add-description-note RECORD_ID provenance/caveats/FILE.html --dry-run   # caveat for a published version (drop --dry-run to apply)
+uv run python -m src.zenodo_upload --add-description-note RECORD_ID provenance/caveats/FILE.html --replaces provenance/caveats/superseded/OLD_FILE.html --dry-run   # correct an earlier caveat
 ```
 
 Each version records the newest [Transitous](https://github.com/public-transport/transitous) commit on its capture date in `datapackage.json` (`transitous_snapshot.software`) and `00_README.md`. Each processed version also records the newest [gtfsclean](https://github.com/public-transport/gtfsclean) commit on its capture date. Transitous does not publish which build processed each feed, so these commits give the latest software state that Transitous could have used rather than proof of the exact commit.
