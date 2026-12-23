@@ -26,7 +26,7 @@ class FakeZenodo(Zenodo):
         if method == "GET" and path.endswith("/draft"):
             if self.existing_draft is None:
                 raise RuntimeError(f"GET {path}: HTTP 404: no draft")
-            return {"metadata": copy.deepcopy(self.existing_draft)}
+            return {"metadata": copy.deepcopy(self.existing_draft), "access": {"record": "public", "files": "restricted"}}
         if method == "GET":
             return {"metadata": copy.deepcopy(self.published)}
         if method == "POST" and path.endswith("/draft"):
@@ -105,10 +105,11 @@ def test_existing_draft_with_other_changes_is_left_alone():
     assert methods(z) == [("GET", "/records/123"), ("GET", "/records/123/draft")]   # no POST, PUT or DELETE
 
 
-def test_existing_draft_without_changes_is_used():
-    z = FakeZenodo(existing_draft=copy.deepcopy(META))
-    assert z.add_description_note("123", NOTE)
-    assert z.published["description"] == NOTE + "\n<p>Old text.</p>"
+def test_existing_draft_that_changes_only_access_is_left_alone():
+    z = FakeZenodo(existing_draft=copy.deepcopy(META))   # same metadata; the draft restricts the files
+    with pytest.raises(RuntimeError, match="already has an edit draft"):
+        z.add_description_note("123", NOTE)
+    assert methods(z) == [("GET", "/records/123"), ("GET", "/records/123/draft")]
 
 
 def test_dry_run_is_refused_for_uploads(monkeypatch, tmp_path):
@@ -198,6 +199,26 @@ def test_replacing_a_note_keeps_the_rest_of_the_description():
 def test_replacing_needs_exactly_one_note_at_the_start(description):
     z = FakeZenodo(meta=dict(META, description=description))
     with pytest.raises(RuntimeError, match="does not start with the note to replace"):
+        z.add_description_note("123", NEW_NOTE, replaces=NOTE)
+    assert [c[0] for c in z.calls] == ["GET"]
+
+
+KEEP, BROKEN = "<p>Keep this.</p>", "<p>Broken link.</p>"
+
+
+@pytest.mark.parametrize("old, new", [(KEEP + BROKEN, KEEP), (KEEP, KEEP + BROKEN), (NOTE, NEW_NOTE)])
+def test_replacing_works_when_one_note_begins_with_the_other_and_only_once(old, new):
+    z = FakeZenodo(meta=dict(META, description=old + "\n<p>Old text.</p>"))
+    assert z.add_description_note("123", new, replaces=old)
+    assert z.published["description"] == new + "\n<p>Old text.</p>"
+    assert not z.add_description_note("123", new, replaces=old)   # a second run changes nothing
+    assert z.published["description"] == new + "\n<p>Old text.</p>"
+
+
+@pytest.mark.parametrize("description", [NOTE + "\n<p>Old text.</p>" + NEW_NOTE, NEW_NOTE + "\n<p>Old text.</p>" + NOTE])
+def test_replacing_refuses_when_both_notes_are_there(description):
+    z = FakeZenodo(meta=dict(META, description=description))
+    with pytest.raises(RuntimeError, match="a second time"):
         z.add_description_note("123", NEW_NOTE, replaces=NOTE)
     assert [c[0] for c in z.calls] == ["GET"]
 

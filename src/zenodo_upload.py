@@ -174,25 +174,32 @@ class Zenodo:
 
         With replaces, the note takes the place of that earlier note. The
         description must start with exactly that text, and hold it only once.
+        Returns False if the note is already in that place.
 
-        It refuses to start if an edit draft of the record already exists with
-        other changes (it would publish or discard them), and it discards its own
-        draft without publishing if Zenodo reports errors for the update or
-        changes any metadata other than the description.
+        It refuses to start if an edit draft of the record already exists (it
+        would publish or discard it), and it discards its own draft without
+        publishing if Zenodo reports errors for the update or changes any
+        metadata other than the description. It cannot see an edit that someone
+        saves on Zenodo while it runs, so nobody else may edit the record then.
         """
         rec = self._call("GET", f"/records/{rid}")
         old = rec["metadata"].get("description", "")
         note = note.strip()
-        if note in old:
+        replaces = replaces.strip() if replaces is not None else None
+        if replaces is None:
+            done = note in old
+        else:   # one note may begin with the other; then the longer one that fits is in place
+            done = old.startswith(note) and not (len(replaces) > len(note) and old.startswith(replaces))
+        if done and not (replaces and replaces in old[len(note):]):
             print(f"Record {rid} already has this note; nothing to change.")
             return False
         if replaces is None:
             new = note + "\n" + old
         else:
-            replaces = replaces.strip()
-            if not replaces or not old.startswith(replaces) or old.count(replaces) != 1:
-                raise RuntimeError(f"the description of record {rid} does not start with the note to replace "
-                                   "(nothing was changed)")
+            if (done or not note or not replaces or not old.startswith(replaces) or old.count(replaces) != 1
+                    or note in old[len(replaces):]):
+                raise RuntimeError(f"the description of record {rid} does not start with the note to replace, "
+                                   "or holds one of the two notes a second time (nothing was changed)")
             new = note + old[len(replaces):]
         if dry_run:
             print(f"Dry run: record {rid} ({rec['metadata'].get('title', '')})")
@@ -200,10 +207,9 @@ class Zenodo:
             print("--- description after ---\n" + new)
             print("--- end; nothing was changed ---")
             return True
-        existing = self._existing_draft(rid)
-        if existing is not None and existing.get("metadata") != rec["metadata"]:
-            raise RuntimeError(f"record {rid} already has an edit draft with other changes; publish or discard "
-                               "it on Zenodo first (nothing was changed)")
+        if self._existing_draft(rid) is not None:   # it may hold changes to files or access, not only metadata
+            raise RuntimeError(f"record {rid} already has an edit draft; publish or discard it on Zenodo first "
+                               "(nothing was changed)")
         draft = self._call("POST", f"/records/{rid}/draft")   # edit draft of the published record
         try:
             original = draft["metadata"]
