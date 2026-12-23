@@ -133,7 +133,7 @@ def test_dry_run_never_sends_the_token(monkeypatch, tmp_path):
     note.write_text(NOTE)
     seen = {}
 
-    def fake_note(self, rid, text, dry_run=False):
+    def fake_note(self, rid, text, dry_run=False, replaces=None):
         seen["auth"] = self.s.headers.get("Authorization")
         seen["dry_run"] = dry_run
         return True
@@ -183,3 +183,30 @@ def test_vocabulary_affiliations_survive_the_edit():
     assert put["contributors"][0]["affiliations"] == [{"id": "01k97gp34", "name": "TU Dortmund University"}]
     assert put["creators"][0] == {"person_or_org": {"name": "A"}}
     assert z.published == dict(META_WITH_AFFILIATION, description=NOTE + "\n" + META["description"])
+
+
+NEW_NOTE = "<p><b>Known problem.</b> Feed x is cut. See version y.</p>"
+
+
+def test_replacing_a_note_keeps_the_rest_of_the_description():
+    z = FakeZenodo(meta=dict(META, description=NOTE + "\n<p>Old text.</p>"))
+    assert z.add_description_note("123", NEW_NOTE + "\n", replaces=NOTE + "\n")
+    assert z.published == dict(META, description=NEW_NOTE + "\n<p>Old text.</p>")
+
+
+@pytest.mark.parametrize("description", ["<p>Old text.</p>", "<p>Old text.</p>" + NOTE, NOTE + NOTE])
+def test_replacing_needs_exactly_one_note_at_the_start(description):
+    z = FakeZenodo(meta=dict(META, description=description))
+    with pytest.raises(RuntimeError, match="does not start with the note to replace"):
+        z.add_description_note("123", NEW_NOTE, replaces=NOTE)
+    assert [c[0] for c in z.calls] == ["GET"]
+
+
+def test_replaced_note_must_name_its_record(monkeypatch, tmp_path):
+    for name in ("123-x.html", "456-old.html"):
+        (tmp_path / name).write_text(NOTE)
+    monkeypatch.setattr(sys, "argv", ["zenodo_upload", "--add-description-note", "123", str(tmp_path / "123-x.html"),
+                                      "--replaces", str(tmp_path / "456-old.html"), "--dry-run"])
+    with pytest.raises(SystemExit) as e:
+        zenodo_upload.main()
+    assert "123-" in str(e.value.code)

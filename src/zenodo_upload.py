@@ -163,13 +163,17 @@ class Zenodo:
         print(f"Record {rid} now links to {doi}")
         return True
 
-    def add_description_note(self, rid: str, note: str, dry_run: bool = False) -> bool:
+    def add_description_note(self, rid: str, note: str, dry_run: bool = False,
+                             replaces: Optional[str] = None) -> bool:
         """Put a note at the start of a published record's description, in place.
 
         Only the description changes: no new version, and the files (00_README.md
         included) stay as published. Returns False if the description already
         contains the note. With dry_run, prints the description before and after
         and changes nothing (one GET request).
+
+        With replaces, the note takes the place of that earlier note. The
+        description must start with exactly that text, and hold it only once.
 
         It refuses to start if an edit draft of the record already exists with
         other changes (it would publish or discard them), and it discards its own
@@ -182,7 +186,14 @@ class Zenodo:
         if note in old:
             print(f"Record {rid} already has this note; nothing to change.")
             return False
-        new = note + "\n" + old
+        if replaces is None:
+            new = note + "\n" + old
+        else:
+            replaces = replaces.strip()
+            if not replaces or not old.startswith(replaces) or old.count(replaces) != 1:
+                raise RuntimeError(f"the description of record {rid} does not start with the note to replace "
+                                   "(nothing was changed)")
+            new = note + old[len(replaces):]
         if dry_run:
             print(f"Dry run: record {rid} ({rec['metadata'].get('title', '')})")
             print("--- description now ---\n" + old)
@@ -511,6 +522,8 @@ def main():
     ap.add_argument("--add-description-note", nargs=2, metavar=("RECORD_ID", "NOTE_FILE"),
                     help="Put the HTML note in NOTE_FILE at the start of a published version's description, "
                          "without creating a new version (for problems found after publication).")
+    ap.add_argument("--replaces", metavar="OLD_NOTE_FILE",
+                    help="With --add-description-note: put the note in place of this earlier note.")
     ap.add_argument("--dry-run", action="store_true",
                     help="With --add-description-note: print the description before and after, change nothing.")
     ap.add_argument("--concept-id", help="Zenodo concept ID for the build's variant (default: ZENODO_CONCEPT_ID_<VARIANT>).")
@@ -529,6 +542,8 @@ def main():
     args = ap.parse_args()
     if args.dry_run and not args.add_description_note:
         ap.error("--dry-run works only with --add-description-note; an upload has no dry run")
+    if args.replaces is not None and not args.add_description_note:
+        ap.error("--replaces works only with --add-description-note")
 
     token = os.environ.get("ZENODO_TOKEN")
     if not token and not (args.add_description_note and args.dry_run):   # a dry run reads only the public record
@@ -546,10 +561,13 @@ def main():
         rid, note_file = args.add_description_note
         if not Path(note_file).name.startswith(f"{rid}-"):
             sys.exit(f"The note file must be named {rid}-*.html for record {rid} (got {Path(note_file).name}).")
+        if args.replaces is not None and not Path(args.replaces).name.startswith(f"{rid}-"):
+            sys.exit(f"The note to replace must be named {rid}-*.html for record {rid} (got {Path(args.replaces).name}).")
         try:
+            old_note = Path(args.replaces).read_text(encoding="utf-8") if args.replaces is not None else None
             # A dry run reads only the public record and never sends the token
             Zenodo(base, "" if args.dry_run else token).add_description_note(
-                rid, Path(note_file).read_text(encoding="utf-8"), dry_run=args.dry_run)
+                rid, Path(note_file).read_text(encoding="utf-8"), dry_run=args.dry_run, replaces=old_note)
         except RuntimeError as e:
             sys.exit(f"Adding the note failed: {e}")
         return

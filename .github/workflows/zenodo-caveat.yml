@@ -17,6 +17,11 @@ on:
         description: 'Note in provenance/caveats/, named after the record (e.g. provenance/caveats/24860758-gb-bods.html)'
         required: true
         type: string
+      replaces_file:
+        description: 'Optional: earlier note to replace (e.g. provenance/caveats/superseded/24860758-gb-bods-20261219.html)'
+        required: false
+        default: ''
+        type: string
       dry_run:
         description: 'Dry run: print the change, do not apply it'
         required: true
@@ -43,24 +48,32 @@ jobs:
         env:
           RECORD_ID: ${{ inputs.record_id }}
           NOTE_FILE: ${{ inputs.note_file }}
+          REPLACES_FILE: ${{ inputs.replaces_file }}
         run: |
           case "$RECORD_ID" in ''|*[!0-9]*) echo "record_id must be a number"; exit 1 ;; esac
           case "$NOTE_FILE" in provenance/caveats/*.html) ;; *) echo "note_file must be provenance/caveats/*.html"; exit 1 ;; esac
           case "$NOTE_FILE" in *..*) echo "note_file must not contain .."; exit 1 ;; esac
           case "$NOTE_FILE" in "provenance/caveats/$RECORD_ID-"*) ;; *) echo "note_file must be provenance/caveats/$RECORD_ID-*.html for this record"; exit 1 ;; esac
           test -f "$NOTE_FILE"
+          if [ -n "$REPLACES_FILE" ]; then
+            case "$REPLACES_FILE" in *..*) echo "replaces_file must not contain .."; exit 1 ;; esac
+            case "$REPLACES_FILE" in "provenance/caveats/superseded/$RECORD_ID-"*.html) ;; *) echo "replaces_file must be provenance/caveats/superseded/$RECORD_ID-*.html"; exit 1 ;; esac
+            test -f "$REPLACES_FILE"
+          fi
       - name: Dry run
         if: ${{ inputs.dry_run }}
         env:
           RECORD_ID: ${{ inputs.record_id }}
           NOTE_FILE: ${{ inputs.note_file }}
+          REPLACES_FILE: ${{ inputs.replaces_file }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
-        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE" --dry-run
+        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE" ${REPLACES_FILE:+--replaces "$REPLACES_FILE"} --dry-run
       - name: Apply
         if: ${{ !inputs.dry_run }}
         env:
           RECORD_ID: ${{ inputs.record_id }}
           NOTE_FILE: ${{ inputs.note_file }}
+          REPLACES_FILE: ${{ inputs.replaces_file }}
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
           ZENODO_SANDBOX: ${{ vars.ZENODO_SANDBOX || 'false' }}
-        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE"
+        run: uv run python -m src.zenodo_upload --add-description-note "$RECORD_ID" "$NOTE_FILE" ${REPLACES_FILE:+--replaces "$REPLACES_FILE"}
